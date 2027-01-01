@@ -12,6 +12,10 @@ int main(void) {
     CFStringRef uid = NULL; UInt32 size = 0;
     assert(NullAudio_GetDevicePropertyData(d, kObjectID_Device, 0, &addr, 0, NULL, sizeof uid, &size, &uid) == 0);
     assert(CFEqual(uid, CFSTR("it.processedmicrophone.loopback.device")));
+    addr.mSelector = kAudioObjectPropertyName;
+    CFStringRef name = NULL;
+    assert(NullAudio_GetDevicePropertyData(d, kObjectID_Device, 0, &addr, 0, NULL, sizeof name, &size, &name) == 0);
+    assert(CFEqual(name, CFSTR("VoiceLifter")));
     addr.mSelector = kAudioDevicePropertyDeviceCanBeDefaultDevice; addr.mScope = kAudioObjectPropertyScopeInput;
     UInt32 allowed = 0; assert(NullAudio_GetDevicePropertyData(d, kObjectID_Device, 0, &addr, 0, NULL, sizeof allowed, &size, &allowed) == 0 && allowed == 1);
     addr.mScope = kAudioObjectPropertyScopeOutput;

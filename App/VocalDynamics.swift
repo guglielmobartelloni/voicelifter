@@ -32,7 +32,7 @@ final class VocalDynamicsAudioUnit: AUAudioUnit {
     private var controls: (Float, Float, Float, Bool) = (-96, 0, 0, true)
     private static let component = AudioComponentDescription(componentType: kAudioUnitType_Effect, componentSubType: 0x7664796e, componentManufacturer: 0x706d6963, componentFlags: 0, componentFlagsMask: 0)
     private static let registration: Void = {
-        AUAudioUnit.registerSubclass(VocalDynamicsAudioUnit.self, as: component, name: "Processed Microphone: Vocal Dynamics", version: UInt32.max)
+        AUAudioUnit.registerSubclass(VocalDynamicsAudioUnit.self, as: component, name: "VoiceLifter: Vocal Dynamics", version: UInt32.max)
     }()
     static func instantiate(completion: @escaping (AVAudioUnit?, Error?) -> Void) {
         _ = registration

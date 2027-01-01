@@ -5,15 +5,15 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>English</string>
 	<key>CFBundleExecutable</key>
-	<string>ProcessedMicrophone</string>
+	<string>VoiceLifter</string>
 	<key>CFBundleIconFile</key>
-	<string></string>
+	<string>DeviceIcon.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>it.processedmicrophone.driver</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Processed Microphone</string>
+	<string>VoiceLifter</string>
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>

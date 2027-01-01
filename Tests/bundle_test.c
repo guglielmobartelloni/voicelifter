@@ -5,7 +5,7 @@
 #include <stdio.h>
 typedef void *(*Factory)(CFAllocatorRef, CFUUIDRef);
 int main(void) {
-    void *bundle = dlopen("build/ProcessedMicrophone.driver/Contents/MacOS/ProcessedMicrophone", RTLD_NOW | RTLD_LOCAL);
+    void *bundle = dlopen("build/VoiceLifter.driver/Contents/MacOS/VoiceLifter", RTLD_NOW | RTLD_LOCAL);
     if (!bundle) { fprintf(stderr, "%s\n", dlerror()); return 1; }
     Factory factory = (Factory)dlsym(bundle, "ProcessedMicrophone_Create"); assert(factory);
     AudioServerPlugInDriverRef driver = factory(NULL, kAudioServerPlugInTypeUUID);

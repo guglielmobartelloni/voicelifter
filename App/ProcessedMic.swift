@@ -123,7 +123,7 @@ final class Model: ObservableObject {
     @Published var outputs = devices(input: false).filter { $0.uid == virtualDeviceUID }
     @Published var inputUID = UserDefaults.standard.string(forKey: "inputUID") ?? ""
     @Published var outputUID = ""
-    @Published var status = "Seleziona un microfono e il dispositivo virtuale."
+    @Published var status = "Select a microphone to get started."
     @Published var running = false
     @Published var starting = false
     private var generation = 0
@@ -165,7 +165,7 @@ final class Model: ObservableObject {
     func setParameter(_ parameter: AUParameter, _ value: Float) { parameter.value = value; objectWillChange.send() }
     func refresh() { inputs = devices(input: true).filter { $0.uid != virtualDeviceUID }; outputs = devices(input: false).filter { $0.uid == virtualDeviceUID }; outputUID = outputs.first?.uid ?? "" }
     func stop() {
-        saveEffect(); parameters = []; status = "Pronto. Seleziona un microfono e avvia."
+        saveEffect(); parameters = []; status = "Select a microphone and click Start."
         generation += 1; starting = false
         meterTimer?.invalidate(); meterTimer = nil
         engine?.stop()
@@ -188,21 +188,21 @@ final class Model: ObservableObject {
     }
     func start(withExtra: Bool) {
         stop()
-        guard let source = inputs.first(where: { $0.uid == inputUID }), let sink = outputs.first(where: { $0.uid == outputUID }) else { status = "Seleziona dispositivi disponibili."; return }
-        guard source.id != sink.id else { status = "Scegli un microfono fisico diverso dall'uscita."; return }
+        guard let source = inputs.first(where: { $0.uid == inputUID }), let sink = outputs.first(where: { $0.uid == outputUID }) else { status = "Select a microphone and make sure the VoiceLifter driver is installed."; return }
+        guard source.id != sink.id else { status = "Select a physical microphone."; return }
         UserDefaults.standard.set(inputUID, forKey: "inputUID")
         if withExtra && effects.indices.contains(selectedEffect) { UserDefaults.standard.set(effectKey(effects[selectedEffect]), forKey: "effectKey") }
-        starting = true; status = "In attesa del permesso microfono e preparazione audio…"
+        starting = true; status = "Waiting for microphone access and preparing audio…"
         let token = generation
         AVCaptureDevice.requestAccess(for: .audio) { granted in
             DispatchQueue.main.async {
                 guard self.generation == token else { return }
-                guard granted else { self.starting = false; self.status = "Accesso al microfono negato: controlla Impostazioni di Sistema."; return }
+                guard granted else { self.starting = false; self.status = "Microphone access denied. Check System Settings."; return }
                 if withExtra && self.effects.indices.contains(self.selectedEffect) {
                     AVAudioUnit.instantiate(with: self.effects[self.selectedEffect].audioComponentDescription, options: []) { unit, error in
                         DispatchQueue.main.async {
                             guard self.generation == token else { return }
-                            guard let unit else { self.starting = false; self.status = "Audio Unit non caricata: \(error?.localizedDescription ?? "errore sconosciuto")"; return }
+                            guard let unit else { self.starting = false; self.status = "Could not load Audio Unit: \(error?.localizedDescription ?? "unknown error")"; return }
                             self.loadDynamics(source: source, sink: sink, extra: unit, token: token)
                         }
                     }
@@ -214,23 +214,23 @@ final class Model: ObservableObject {
         VocalDynamicsAudioUnit.instantiate { unit, error in
             DispatchQueue.main.async {
                 guard self.generation == token else { return }
-                guard let unit else { self.starting = false; self.status = "Compressore non disponibile: \(error?.localizedDescription ?? "errore")"; return }
+                guard let unit else { self.starting = false; self.status = "Compressor unavailable: \(error?.localizedDescription ?? "unknown error")"; return }
                 self.configure(source: source, sink: sink, extra: extra, dyn: unit)
             }
         }
     }
     private func configure(source: Device, sink: Device, extra: AVAudioUnit?, dyn: AVAudioUnit) {
-        guard let rate = sampleRate(source.id), let current = sampleRate(sink.id) else { starting = false; status = "Frequenza dispositivo non disponibile."; return }
+        guard let rate = sampleRate(source.id), let current = sampleRate(sink.id) else { starting = false; status = "Could not read the device sample rate."; return }
         if abs(rate - current) >= 0.5 {
             var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyAvailableNominalSampleRates, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
             var size: UInt32 = 0
-            guard AudioObjectGetPropertyDataSize(sink.id, &address, 0, nil, &size) == noErr else { starting = false; status = "Frequenze virtuali non disponibili."; return }
+            guard AudioObjectGetPropertyDataSize(sink.id, &address, 0, nil, &size) == noErr else { starting = false; status = "Could not read supported VoiceLifter sample rates."; return }
             var ranges = [AudioValueRange](repeating: AudioValueRange(), count: Int(size) / MemoryLayout<AudioValueRange>.size)
-            guard AudioObjectGetPropertyData(sink.id, &address, 0, nil, &size, &ranges) == noErr, ranges.contains(where: { $0.mMinimum <= rate && rate <= $0.mMaximum }) else { starting = false; status = "La frequenza del microfono non è supportata dal dispositivo virtuale."; return }
+            guard AudioObjectGetPropertyData(sink.id, &address, 0, nil, &size, &ranges) == noErr, ranges.contains(where: { $0.mMinimum <= rate && rate <= $0.mMaximum }) else { starting = false; status = "VoiceLifter does not support this microphone sample rate."; return }
             address.mSelector = kAudioDevicePropertyNominalSampleRate
             var requested = rate
             let result = AudioObjectSetPropertyData(sink.id, &address, 0, nil, UInt32(MemoryLayout<Float64>.size), &requested)
-            guard result == noErr else { starting = false; status = "Impostazione frequenza virtuale fallita (\(result))."; return }
+            guard result == noErr else { starting = false; status = "Could not set the VoiceLifter sample rate (\(result))."; return }
             starting = true
             let token = generation
             func waitForRate(_ attempts: Int) {
@@ -238,7 +238,7 @@ final class Model: ObservableObject {
                 if let actual = sampleRate(sink.id), abs(actual - rate) < 0.5 {
                     self.configure(source: source, sink: sink, extra: extra, dyn: dyn)
                 } else if attempts == 0 {
-                    self.starting = false; self.status = "Timeout durante il cambio di frequenza del dispositivo virtuale."
+                    self.starting = false; self.status = "Timed out while changing the VoiceLifter sample rate."
                 } else {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { waitForRate(attempts - 1) }
                 }
@@ -251,7 +251,7 @@ final class Model: ObservableObject {
               let sinkOutputs = channelCount(sink.id, input: false), (1...2).contains(sinkOutputs),
               let micRate = sampleRate(source.id), let sinkRate = sampleRate(sink.id),
               micRate > 0, abs(micRate - sinkRate) < 0.5 else {
-            status = "Canali non disponibili o frequenze diverse: imposta la frequenza del dispositivo virtuale uguale a quella del microfono."; return
+            status = "Channels are unavailable or sample rates differ. Match the VoiceLifter sample rate to the microphone."; return
         }
         var bufferAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSizeRange, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var bufferRange = AudioValueRange(); var bufferSize = UInt32(MemoryLayout<AudioValueRange>.size)
@@ -263,7 +263,7 @@ final class Model: ObservableObject {
         // Keep the physical device first: its first input channel is the microphone;
         // its output channels precede those of the virtual device.
         let aggregateDescription: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "Processed Microphone Private",
+            kAudioAggregateDeviceNameKey: "VoiceLifter Private",
             kAudioAggregateDeviceUIDKey: "it.processedmicrophone.aggregate.\(UUID().uuidString)",
             kAudioAggregateDeviceIsPrivateKey: 1,
             kAudioAggregateDeviceMainSubDeviceKey: sink.uid,
@@ -274,7 +274,7 @@ final class Model: ObservableObject {
         ]
         var aggregateID: AudioDeviceID = kAudioObjectUnknown
         let create = AudioHardwareCreateAggregateDevice(aggregateDescription as CFDictionary, &aggregateID)
-        guard create == noErr else { status = "Creazione dispositivo aggregato fallita (\(create))."; return }
+        guard create == noErr else { status = "Could not create the aggregate device (\(create))."; return }
         aggregate = aggregateID
         func currentFrames(_ id: AudioDeviceID) -> UInt32? {
             var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSize, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
@@ -291,14 +291,14 @@ final class Model: ObservableObject {
         }
         let physicalAfter = currentFrames(source.id)
         if let before = physicalBefore, let after = physicalAfter, before != after {
-            stop(); status = "Il buffer del microfono è cambiato da \(before) a \(after) frame durante la configurazione dell’aggregato; avvio interrotto."; return
+            stop(); status = "The microphone buffer changed from \(before) to \(after) frames during setup. Startup stopped."; return
         }
         let e = AVAudioEngine()
-        guard let inputAU = e.inputNode.audioUnit, let outputAU = e.outputNode.audioUnit else { stop(); status = "AudioUnit I/O non disponibile."; return }
+        guard let inputAU = e.inputNode.audioUnit, let outputAU = e.outputNode.audioUnit else { stop(); status = "Audio Unit I/O is unavailable."; return }
         var inputID = aggregateID, outputID = aggregateID
         let a = AudioUnitSetProperty(inputAU, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &inputID, UInt32(MemoryLayout<AudioDeviceID>.size))
         let b = AudioUnitSetProperty(outputAU, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &outputID, UInt32(MemoryLayout<AudioDeviceID>.size))
-        guard a == noErr && b == noErr else { stop(); status = "Selezione aggregato fallita (\(a), \(b))."; return }
+        guard a == noErr && b == noErr else { stop(); status = "Could not select the aggregate device (\(a), \(b))."; return }
         // HAL output channel map: -1 silences physical output channels. Input map
         // selects the first physical microphone channel and excludes virtual input.
         func format(_ au: AudioUnit, _ scope: AudioUnitScope, _ bus: AudioUnitElement) -> AudioStreamBasicDescription? {
@@ -308,15 +308,15 @@ final class Model: ObservableObject {
         guard let inputFormat = format(inputAU, kAudioUnitScope_Output, 1), inputFormat.mChannelsPerFrame > 0,
               let outputFormat = format(outputAU, kAudioUnitScope_Input, 0), outputFormat.mChannelsPerFrame >= UInt32(sinkOutputs),
               channelCount(aggregateID, input: false) == micOutputs + sinkOutputs else {
-            stop(); status = "Formato o canali dell’aggregato non compatibili; controlla i dispositivi."; return
+            stop(); status = "Unsupported aggregate format or channel layout. Check the audio devices."; return
         }
         var inputMap = [Int32](repeating: -1, count: Int(inputFormat.mChannelsPerFrame))
         inputMap[0] = 0
         var outputMap = [Int32](repeating: -1, count: micOutputs) + (0..<sinkOutputs).map { Int32($0) }
         let im = inputMap.withUnsafeMutableBytes { AudioUnitSetProperty(inputAU, kAudioOutputUnitProperty_ChannelMap, kAudioUnitScope_Output, 1, $0.baseAddress, UInt32($0.count)) }
         let om = outputMap.withUnsafeMutableBytes { AudioUnitSetProperty(outputAU, kAudioOutputUnitProperty_ChannelMap, kAudioUnitScope_Input, 0, $0.baseAddress, UInt32($0.count)) }
-        guard im == noErr && om == noErr else { stop(); status = "Mappatura canali fallita (\(im), \(om))."; return }
-        guard let stereo = AVAudioFormat(standardFormatWithSampleRate: sinkRate, channels: 2) else { stop(); status = "Formato stereo non disponibile."; return }
+        guard im == noErr && om == noErr else { stop(); status = "Could not map audio channels (\(im), \(om))."; return }
+        guard let stereo = AVAudioFormat(standardFormatWithSampleRate: sinkRate, channels: 2) else { stop(); status = "Stereo format unavailable."; return }
         let inputMixer = AVAudioMixerNode()
         e.attach(inputMixer); e.attach(dyn)
         // The aggregate exposes physical and virtual input channels. The HAL map
@@ -343,8 +343,8 @@ final class Model: ObservableObject {
                 var value: UInt32 = 0; var size = UInt32(MemoryLayout<UInt32>.size)
                 return AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value) == noErr ? String(value) : "?"
             }
-            status = "Buffer aggregato/virtuale: \(frames(aggregateID))/\(frames(sink.id)) frame. Attivo: \(Int(sinkRate)) Hz, ingresso 1/\(micInputs), uscita virtuale \(sinkOutputs) canali; clock virtuale e compensazione deriva."
-        } catch { stop(); status = "Avvio fallito (verifica la compatibilità stereo dell’Audio Unit): \(error.localizedDescription)" }
+            status = "\(Int(sinkRate)) Hz · Buffer: \(frames(aggregateID)) aggregate / \(frames(sink.id)) virtual frames · Input: 1 of \(micInputs) · Output: \(sinkOutputs) ch"
+        } catch { stop(); status = "Could not start. Check whether the Audio Unit supports stereo. \(error.localizedDescription)" }
 
     }
 }
@@ -449,7 +449,7 @@ struct MasterFader: View {
             }.frame(width: 76, height: 253)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Fader di uscita")
+        .accessibilityLabel("Output fader")
         .accessibilityValue(readout)
         .accessibilityAdjustableAction { direction in
             let next = min(0, db + (direction == .increment ? 0.5 : -0.5))
@@ -514,11 +514,11 @@ struct StereoMeter: View {
             }
             .onTapGesture { model.reset() }
             .accessibilityAddTraits(.isButton)
-            .accessibilityLabel("Azzera clipping")
+            .accessibilityLabel("Reset clip indicators")
             .accessibilityAction { model.reset() }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(output ? "Livello uscita" : "Livello ingresso")
+        .accessibilityLabel(output ? "Output level" : "Input level")
     }
 
     private func meter(_ index: Int, label: String) -> some View {
@@ -548,7 +548,7 @@ struct StereoMeter: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
-        .accessibilityValue(model.peaks[index] <= 0.001 ? "silenzio" : String(format: "%.1f dBFS", db(model.peaks[index])))
+        .accessibilityValue(model.peaks[index] <= 0.001 ? "silence" : String(format: "%.1f dBFS", db(model.peaks[index])))
     }
 }
 
@@ -561,11 +561,11 @@ struct ContentView: View {
         VStack(spacing: 12) {
             toolbar
             HStack(alignment: .top, spacing: 9) {
-                panel("Ingresso", icon: "mic.fill", width: 100) {
+                panel("Input", icon: "mic.fill", width: 100) {
                     StereoMeter(model: model.meters, output: false)
                         .padding(.top, 16)
                 }
-                panel("Dinamica vocale", icon: "waveform", width: 301) { dynamics }
+                panel("Vocal Dynamics", icon: "waveform", width: 301) { dynamics }
                 panel("Master", icon: "speaker.wave.2", width: 178) {
                     Spacer(minLength: 0)
                     HStack(alignment: .top, spacing: 11) {
@@ -583,7 +583,7 @@ struct ContentView: View {
             }
             HStack(spacing: 8) {
                 Image(systemName: "arrow.turn.down.right").foregroundStyle(consoleTint)
-                Text(model.outputs.first?.name ?? "Uscita non disponibile")
+                Text(model.outputs.first?.name ?? "VoiceLifter device unavailable")
                     .fontWeight(.medium)
                 Spacer(minLength: 8)
                 Text(model.status).lineLimit(2).multilineTextAlignment(.trailing)
@@ -602,7 +602,7 @@ struct ContentView: View {
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showParameters, onDismiss: model.saveEffect) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Parametri Audio Unit").font(.headline)
+                Text("Audio Unit Parameters").font(.headline)
                 ScrollView {
                     VStack {
                         ForEach(model.parameters, id: \.address) { parameter in
@@ -614,15 +614,15 @@ struct ContentView: View {
                         }
                     }
                 }
-                Button("Chiudi") { showParameters = false }
+                Button("Close") { showParameters = false }
             }.padding(20).frame(width: 650, height: 480)
         }
     }
 
     private var toolbar: some View {
         HStack(spacing: 8) {
-            Picker("Microfono", selection: $model.inputUID) {
-                Text("Seleziona…").tag("")
+            Picker("Microphone", selection: $model.inputUID) {
+                Text("Select…").tag("")
                 ForEach(model.inputs) { Text($0.name).tag($0.uid) }
             }
             .labelsHidden()
@@ -630,16 +630,16 @@ struct ContentView: View {
             .disabled(model.running || model.starting)
             ConsoleButton(title: "", icon: "arrow.clockwise") { model.refresh() }
                 .frame(width: 30)
-                .accessibilityLabel("Aggiorna dispositivi")
+                .accessibilityLabel("Refresh devices")
                 .disabled(model.running || model.starting)
             Spacer()
             Circle().fill(model.running ? signalGreen : model.starting ? .orange : .gray)
                 .frame(width: 6, height: 6)
-            Text(model.running ? "Live" : model.starting ? "Attesa" : "Pronto")
+            Text(model.running ? "Live" : model.starting ? "Starting" : "Ready")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
             ConsoleButton(
-                title: model.running || model.starting ? "Ferma" : "Avvia",
+                title: model.running || model.starting ? "Stop" : "Start",
                 icon: model.running || model.starting ? "stop.fill" : "play.fill",
                 active: !model.running && !model.starting
             ) {
@@ -655,7 +655,7 @@ struct ContentView: View {
             ReductionDisplay(model: model.meters)
             HStack(spacing: 7) {
                 ConsoleButton(title: "Link Comp / Gain", icon: "link", active: model.dynamicsLinked) { model.dynamicsLinked.toggle() }
-                    .accessibilityLabel("Collega Comp e Gain")
+                    .accessibilityLabel("Link Comp and Gain")
                 ConsoleButton(title: "Bypass", icon: "power", active: model.bypass) {
                     model.bypass.toggle()
                     model.apply()
@@ -667,11 +667,11 @@ struct ContentView: View {
                     useEffect.toggle()
                 }.disabled(model.running || model.starting)
                 if useEffect {
-                    Picker("Effetto", selection: $model.selectedEffect) {
+                    Picker("Effect", selection: $model.selectedEffect) {
                         ForEach(model.effects.indices, id: \.self) { Text(model.effects[$0].name).tag($0) }
                     }.labelsHidden().disabled(model.running || model.starting)
                     if model.running && !model.parameters.isEmpty {
-                        ConsoleButton(title: "Parametri", icon: "slider.horizontal.3") { showParameters = true }
+                        ConsoleButton(title: "Parameters", icon: "slider.horizontal.3") { showParameters = true }
                     }
                 }
             }
@@ -832,7 +832,7 @@ struct ReductionDisplay: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack {
-                Text("Riduzione").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                Text("Reduction").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                 Spacer()
                 Text(String(format: "%.1f dB", model.reduction))
                     .font(.system(size: 13, weight: .medium, design: .monospaced))
@@ -851,11 +851,11 @@ struct ReductionDisplay: View {
     }
 }
 
-@main struct ProcessedMicApp: App {
+@main struct VoiceLifterApp: App {
     @StateObject private var model = Model()
 
     var body: some Scene {
-        Window("Processed Microphone", id: "mixer") {
+        Window("VoiceLifter", id: "mixer") {
             ContentView(model: model)
         }
         .windowResizability(.contentSize)
@@ -863,7 +863,7 @@ struct ReductionDisplay: View {
         MenuBarExtra {
             QuickControls(model: model)
         } label: {
-            Label("Processed Microphone", systemImage: model.muted ? "mic.slash" : model.running ? "mic.fill" : "mic")
+            Label("VoiceLifter", systemImage: model.muted ? "mic.slash" : model.running ? "mic.fill" : "mic")
         }
         .menuBarExtraStyle(.window)
     }

@@ -12,10 +12,10 @@ struct QuickControls: View {
             HStack(spacing: 8) {
                 Image(systemName: model.muted ? "mic.slash.fill" : "mic.fill")
                     .foregroundStyle(model.running && !model.muted ? Color.green : Color.secondary)
-                Text(model.muted ? "Muto" : model.running ? "Live" : model.starting ? "Avvio…" : "Pronto")
+                Text(model.muted ? "Muted" : model.running ? "Live" : model.starting ? "Starting…" : "Ready")
                     .font(.headline)
                 Spacer()
-                Button(active ? "Ferma" : "Avvia") {
+                Button(active ? "Stop" : "Start") {
                     if active { model.stop() }
                     else { model.start(withExtra: useEffect) }
                 }
@@ -43,7 +43,7 @@ struct QuickControls: View {
                     model.muted.toggle()
                     model.apply()
                 } label: {
-                    Label(model.muted ? "Riattiva audio" : "Mute", systemImage: model.muted ? "speaker.wave.2" : "speaker.slash")
+                    Label(model.muted ? "Unmute" : "Mute", systemImage: model.muted ? "speaker.wave.2" : "speaker.slash")
                 }
                 .tint(model.muted ? .orange : nil)
                 .buttonStyle(.bordered)
@@ -61,7 +61,7 @@ struct QuickControls: View {
                 NSApp.activate(ignoringOtherApps: true)
                 openWindow(id: "mixer")
             } label: {
-                Label("Apri mixer", systemImage: "slider.vertical.3")
+                Label("Open Mixer", systemImage: "slider.vertical.3")
                     .frame(maxWidth: .infinity)
             }
         }
@@ -94,16 +94,16 @@ private struct QuickMeters: View {
 
     var body: some View {
         VStack(spacing: 7) {
-            meter("Ingresso", first: 0)
-            meter("Uscita", first: 2)
+            meter("Input", first: 0)
+            meter("Output", first: 2)
             HStack(spacing: 8) {
-                Text("Riduzione").frame(width: 58, alignment: .leading)
+                Text("Reduction").frame(width: 58, alignment: .leading)
                 track(Double(model.reduction) / 36, color: .orange)
                 Text(String(format: "%.1f dB", model.reduction))
                     .frame(width: 62, alignment: .trailing)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Riduzione")
+            .accessibilityLabel("Reduction")
             .accessibilityValue(String(format: "%.1f dB", model.reduction))
         }
         .font(.caption)

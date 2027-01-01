@@ -413,7 +413,7 @@ static OSStatus	NullAudio_Initialize(AudioServerPlugInDriverRef inDriver, AudioS
 	//	set the box name directly as a last resort
 	if(gBox_Name == NULL)
 	{
-		gBox_Name = CFSTR("Processed Microphone");
+		gBox_Name = CFSTR("VoiceLifter");
 	}
 	
 	//	calculate the host ticks per frame
@@ -2088,14 +2088,14 @@ static OSStatus	NullAudio_GetDevicePropertyData(AudioServerPlugInDriverRef inDri
 		case kAudioObjectPropertyName:
 			//	This is the human readable name of the device.
 			FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "NullAudio_GetDevicePropertyData: not enough space for the return value of kAudioObjectPropertyName for the device");
-			*((CFStringRef*)outData) = CFSTR("Processed Microphone");
+			*((CFStringRef*)outData) = CFSTR("VoiceLifter");
 			*outDataSize = sizeof(CFStringRef);
 			break;
 			
 		case kAudioObjectPropertyManufacturer:
 			//	This is the human readable name of the maker of the plug-in.
 			FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "NullAudio_GetDevicePropertyData: not enough space for the return value of kAudioObjectPropertyManufacturer for the device");
-			*((CFStringRef*)outData) = CFSTR("Processed Microphone");
+			*((CFStringRef*)outData) = CFSTR("VoiceLifter");
 			*outDataSize = sizeof(CFStringRef);
 			break;
 			
@@ -2716,7 +2716,7 @@ static OSStatus	NullAudio_GetStreamPropertyData(AudioServerPlugInDriverRef inDri
 		case kAudioObjectPropertyName:
 			//	This is the human readable name of the stream
 			FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "NullAudio_GetStreamPropertyData: not enough space for the return value of kAudioObjectPropertyName for the stream");
-			*((CFStringRef*)outData) = (inObjectID == kObjectID_Stream_Input) ? CFSTR("Processed Microphone Input") : CFSTR("Processed Microphone Output");
+			*((CFStringRef*)outData) = (inObjectID == kObjectID_Stream_Input) ? CFSTR("VoiceLifter Input") : CFSTR("VoiceLifter Output");
 			*outDataSize = sizeof(CFStringRef);
 			break;
 
