@@ -82,3 +82,90 @@ void vd_process(VDState *s, const float *const *in, float *const *out, uint32_t 
     float old=atomic_load(&s->peakReduction);
     while (old<peak && !atomic_compare_exchange_weak(&s->peakReduction,&old,peak)) {}
 }
+
+struct ALState {
+    uint32_t channels, windowSize, samples, quietWindows;
+    float sum, speechPower, targetGain, gain, limiter;
+    float raise, lower, release;
+    _Atomic int enabled;
+    int wasEnabled;
+};
+
+ALState *al_create(double rate, uint32_t channels) {
+    if (!isfinite(rate) || rate < 8000 || rate > 384000 || channels < 1 || channels > 2) return NULL;
+    ALState *state = calloc(1, sizeof(*state));
+    if (!state) return NULL;
+    state->channels = channels;
+    state->windowSize = (uint32_t)(rate * 0.02);
+    state->raise = (float)-expm1(-1.0 / (rate * 0.35));
+    state->lower = (float)-expm1(-1.0 / (rate * 0.12));
+    state->release = (float)-expm1(-1.0 / (rate * 0.065));
+    atomic_init(&state->enabled, 0);
+    al_reset(state);
+    return state;
+}
+
+void al_destroy(ALState *state) { free(state); }
+
+void al_reset(ALState *state) {
+    state->samples = state->quietWindows = 0;
+    state->sum = state->speechPower = 0;
+    state->gain = state->targetGain = state->limiter = 1;
+    state->wasEnabled = 0;
+}
+
+void al_set_enabled(ALState *state, int enabled) {
+    atomic_store_explicit(&state->enabled, enabled != 0, memory_order_relaxed);
+}
+
+void al_process(ALState *state, const float *const *input, float *const *output, uint32_t frames) {
+    const int enabled = atomic_load_explicit(&state->enabled, memory_order_relaxed);
+    const float maxGain = 15.848932f;     /* +24 dB */
+    const float activityFloor = 3.162278e-6f; /* -55 dBFS mean square */
+    const float peakCeiling = 0.891251f; /* -1 dBFS sample peak */
+    if (!enabled && !state->wasEnabled) {
+        for (uint32_t channel = 0; channel < state->channels; channel++) {
+            if (input[channel] != output[channel]) {
+                memmove(output[channel], input[channel], frames * sizeof(float));
+            }
+        }
+        return;
+    }
+
+    for (uint32_t frame = 0; frame < frames; frame++) {
+        const float left = isfinite(input[0][frame]) ? input[0][frame] : 0;
+        const float right = state->channels == 2 ? (isfinite(input[1][frame]) ? input[1][frame] : 0) : left;
+        const float peak = fmaxf(fabsf(left), fabsf(right));
+        if (enabled) {
+            const float detector = fminf(peak, 1);
+            state->sum += detector * detector;
+            if (++state->samples == state->windowSize) {
+                const float power = state->sum / (float)state->windowSize;
+                state->sum = 0;
+                state->samples = 0;
+                if (power >= activityFloor) {
+                    const float prior = state->speechPower;
+                    const float coefficient = power > prior ? 0.23f : 0.07f;
+                    state->speechPower = prior > 0 ? prior + coefficient * (power - prior) : power;
+                    state->quietWindows = 0;
+                    state->targetGain = clampf(0.1f / sqrtf(state->speechPower), 1, maxGain);
+                } else if (state->quietWindows < 20 && ++state->quietWindows == 20) {
+                    state->speechPower = 0;
+                    state->targetGain = 1;
+                }
+            }
+        }
+        const float targetGain = enabled ? state->targetGain : 1;
+        const float coefficient = targetGain > state->gain ? state->raise : state->lower;
+        state->gain += coefficient * (targetGain - state->gain);
+        const float ceiling = enabled ? peakCeiling : fmaxf(peakCeiling, peak);
+        const float limit = fminf(1, ceiling / fmaxf(peak * state->gain, 1e-12f));
+        if (limit < state->limiter) state->limiter = limit;
+        else state->limiter = fminf(limit, state->limiter + state->release * (1 - state->limiter));
+        const float gain = state->gain * state->limiter;
+        output[0][frame] = left * gain;
+        if (state->channels == 2) output[1][frame] = right * gain;
+    }
+    if (!enabled && fabsf(state->gain - 1) < 0.001f && state->limiter > 0.999f) al_reset(state);
+    else state->wasEnabled = 1;
+}

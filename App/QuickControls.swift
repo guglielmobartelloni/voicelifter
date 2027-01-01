@@ -39,6 +39,13 @@ struct QuickControls: View {
 
                 Spacer()
 
+                Button(action: model.toggleAutoLevel) {
+                    Label("Auto Level", systemImage: "waveform")
+                }
+                .tint(model.autoLevel ? .accentColor : nil)
+                .buttonStyle(.bordered)
+                .accessibilityAddTraits(model.autoLevel ? .isSelected : [])
+
                 Button {
                     model.muted.toggle()
                     model.apply()

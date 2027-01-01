@@ -118,6 +118,13 @@ func sampleRate(_ id: AudioDeviceID) -> Double? {
     return AudioObjectGetPropertyData(id, &a, 0, nil, &size, &value) == noErr ? value : nil
 }
 
+private func deviceProperty(_ id: AudioDeviceID, _ selector: AudioObjectPropertySelector) -> UInt32? {
+    var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var value: UInt32 = 0
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    return AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value) == noErr ? value : nil
+}
+
 final class Model: ObservableObject {
     @Published var inputs = devices(input: true).filter { $0.uid != virtualDeviceUID }
     @Published var outputs = devices(input: false).filter { $0.uid == virtualDeviceUID }
@@ -130,6 +137,7 @@ final class Model: ObservableObject {
     @Published var muted = false
     @Published var outputGain: Float = 1
     @Published var bypass = false
+    @Published private(set) var autoLevel = UserDefaults.standard.bool(forKey: "autoLevel")
     @Published var dynamicsLinked = false
     @Published var pre: Float = 0
     @Published var post: Float = 0
@@ -137,6 +145,7 @@ final class Model: ObservableObject {
     @Published var selectedEffect = 0
     private var engine: AVAudioEngine?
     private var dynamics: VocalDynamicsAudioUnit?
+    private var leveler: VocalDynamicsAudioUnit?
     let meters = MeterModel()
     private var extra: AVAudioUnit?
     private var aggregate: AudioDeviceID = kAudioObjectUnknown
@@ -170,7 +179,7 @@ final class Model: ObservableObject {
         meterTimer?.invalidate(); meterTimer = nil
         engine?.stop()
         engine?.mainMixerNode.removeTap(onBus: 0)
-        engine = nil; dynamics = nil; extra = nil; meterValues = nil
+        engine = nil; dynamics = nil; leveler = nil; extra = nil; meterValues = nil
         if aggregate != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(aggregate); aggregate = kAudioObjectUnknown }
         running = false; pre = 0; post = 0; meters.clearLevels()
     }
@@ -182,6 +191,12 @@ final class Model: ObservableObject {
     func apply() {
         extra?.auAudioUnit.shouldBypassEffect = bypass; engine?.mainMixerNode.outputVolume = muted ? 0 : outputGain
         applyDynamics()
+        leveler?.setAutoLevel(autoLevel && !bypass)
+    }
+    func toggleAutoLevel() {
+        autoLevel.toggle()
+        leveler?.setAutoLevel(autoLevel && !bypass)
+        UserDefaults.standard.set(autoLevel, forKey: "autoLevel")
     }
     func applyDynamics() {
         dynamics?.setControls(gateDB: gateDB, compressionDB: threshold, outputCeilingDB: ceilingDB, enabled: !bypass)
@@ -215,11 +230,22 @@ final class Model: ObservableObject {
             DispatchQueue.main.async {
                 guard self.generation == token else { return }
                 guard let unit else { self.starting = false; self.status = "Compressor unavailable: \(error?.localizedDescription ?? "unknown error")"; return }
-                self.configure(source: source, sink: sink, extra: extra, dyn: unit)
+                VocalDynamicsAudioUnit.instantiate(leveler: true) { level, error in
+                    DispatchQueue.main.async {
+                        guard self.generation == token else { return }
+                        guard let level, let leveler = level.auAudioUnit as? VocalDynamicsAudioUnit else {
+                            self.starting = false
+                            self.status = "Auto Level unavailable: \(error?.localizedDescription ?? "unknown error")"
+                            return
+                        }
+                        self.configure(source: source, sink: sink, extra: extra, dyn: unit, level: level, leveler: leveler)
+                    }
+                }
             }
         }
     }
-    private func configure(source: Device, sink: Device, extra: AVAudioUnit?, dyn: AVAudioUnit) {
+    private func configure(source: Device, sink: Device, extra: AVAudioUnit?, dyn: AVAudioUnit,
+                           level: AVAudioUnit, leveler: VocalDynamicsAudioUnit) {
         guard let rate = sampleRate(source.id), let current = sampleRate(sink.id) else { starting = false; status = "Could not read the device sample rate."; return }
         if abs(rate - current) >= 0.5 {
             var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyAvailableNominalSampleRates, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
@@ -236,7 +262,7 @@ final class Model: ObservableObject {
             func waitForRate(_ attempts: Int) {
                 guard self.generation == token else { return }
                 if let actual = sampleRate(sink.id), abs(actual - rate) < 0.5 {
-                    self.configure(source: source, sink: sink, extra: extra, dyn: dyn)
+                    self.configure(source: source, sink: sink, extra: extra, dyn: dyn, level: level, leveler: leveler)
                 } else if attempts == 0 {
                     self.starting = false; self.status = "Timed out while changing the VoiceLifter sample rate."
                 } else {
@@ -253,43 +279,32 @@ final class Model: ObservableObject {
               micRate > 0, abs(micRate - sinkRate) < 0.5 else {
             status = "Channels are unavailable or sample rates differ. Match the VoiceLifter sample rate to the microphone."; return
         }
-        var bufferAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSizeRange, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var bufferRange = AudioValueRange(); var bufferSize = UInt32(MemoryLayout<AudioValueRange>.size)
-        if AudioObjectGetPropertyData(sink.id, &bufferAddress, 0, nil, &bufferSize, &bufferRange) == noErr, bufferRange.mMinimum <= 128, bufferRange.mMaximum >= 128 {
-            bufferAddress.mSelector = kAudioDevicePropertyBufferFrameSize
-            var requested: UInt32 = 128
-            _ = AudioObjectSetPropertyData(sink.id, &bufferAddress, 0, nil, UInt32(MemoryLayout<UInt32>.size), &requested)
-        }
+        let usbClock = deviceProperty(source.id, kAudioDevicePropertyTransportType) == kAudioDeviceTransportTypeUSB
+        let sinkIdle = deviceProperty(sink.id, kAudioDevicePropertyDeviceIsRunningSomewhere) == 0
+        let sourceIdle = deviceProperty(source.id, kAudioDevicePropertyDeviceIsRunningSomewhere) == 0
+        // A host may already have opened the virtual microphone with its own buffer size.
+        // An aggregate buffer request can propagate to its subdevices as well.
+        let canTuneBuffer = sinkIdle && sourceIdle && !usbClock
+        if canTuneBuffer { preferLowLatencyBuffer(on: sink.id) }
         // Keep the physical device first: its first input channel is the microphone;
         // its output channels precede those of the virtual device.
         let aggregateDescription: [String: Any] = [
             kAudioAggregateDeviceNameKey: "VoiceLifter Private",
             kAudioAggregateDeviceUIDKey: "it.processedmicrophone.aggregate.\(UUID().uuidString)",
             kAudioAggregateDeviceIsPrivateKey: 1,
-            kAudioAggregateDeviceMainSubDeviceKey: sink.uid,
+            kAudioAggregateDeviceMainSubDeviceKey: usbClock ? source.uid : sink.uid,
             kAudioAggregateDeviceSubDeviceListKey: [
-                [kAudioSubDeviceUIDKey: source.uid, kAudioSubDeviceDriftCompensationKey: 1],
-                [kAudioSubDeviceUIDKey: sink.uid, kAudioSubDeviceDriftCompensationKey: 0]
+                [kAudioSubDeviceUIDKey: source.uid, kAudioSubDeviceDriftCompensationKey: usbClock ? 0 : 1],
+                [kAudioSubDeviceUIDKey: sink.uid, kAudioSubDeviceDriftCompensationKey: usbClock ? 1 : 0]
             ]
         ]
         var aggregateID: AudioDeviceID = kAudioObjectUnknown
         let create = AudioHardwareCreateAggregateDevice(aggregateDescription as CFDictionary, &aggregateID)
         guard create == noErr else { status = "Could not create the aggregate device (\(create))."; return }
         aggregate = aggregateID
-        func currentFrames(_ id: AudioDeviceID) -> UInt32? {
-            var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSize, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-            var value: UInt32 = 0; var size = UInt32(MemoryLayout<UInt32>.size)
-            return AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &value) == noErr ? value : nil
-        }
-        let physicalBefore = currentFrames(source.id)
-        var aggregateAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSizeRange, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var aggregateRange = AudioValueRange(); var rangeSize = UInt32(MemoryLayout<AudioValueRange>.size)
-        if AudioObjectGetPropertyData(aggregateID, &aggregateAddress, 0, nil, &rangeSize, &aggregateRange) == noErr, aggregateRange.mMinimum <= 128, aggregateRange.mMaximum >= 128 {
-            aggregateAddress.mSelector = kAudioDevicePropertyBufferFrameSize
-            var desired: UInt32 = 128
-            _ = AudioObjectSetPropertyData(aggregateID, &aggregateAddress, 0, nil, UInt32(MemoryLayout<UInt32>.size), &desired)
-        }
-        let physicalAfter = currentFrames(source.id)
+        let physicalBefore = deviceProperty(source.id, kAudioDevicePropertyBufferFrameSize)
+        if canTuneBuffer { preferLowLatencyBuffer(on: aggregateID) }
+        let physicalAfter = deviceProperty(source.id, kAudioDevicePropertyBufferFrameSize)
         if let before = physicalBefore, let after = physicalAfter, before != after {
             stop(); status = "The microphone buffer changed from \(before) to \(after) frames during setup. Startup stopped."; return
         }
@@ -318,17 +333,21 @@ final class Model: ObservableObject {
         guard im == noErr && om == noErr else { stop(); status = "Could not map audio channels (\(im), \(om))."; return }
         guard let stereo = AVAudioFormat(standardFormatWithSampleRate: sinkRate, channels: 2) else { stop(); status = "Stereo format unavailable."; return }
         let inputMixer = AVAudioMixerNode()
-        e.attach(inputMixer); e.attach(dyn)
+        e.attach(inputMixer); e.attach(dyn); e.attach(level)
         // The aggregate exposes physical and virtual input channels. The HAL map
         // silences all but the first; the mixer converts that layout to stereo.
         e.connect(e.inputNode, to: inputMixer, format: nil)
         e.connect(inputMixer, to: dyn, format: stereo)
-        if let extra { e.attach(extra); e.connect(dyn, to: extra, format: stereo); e.connect(extra, to: e.mainMixerNode, format: stereo) }
-        else { e.connect(dyn, to: e.mainMixerNode, format: stereo) }
+        if let extra {
+            e.attach(extra)
+            e.connect(dyn, to: extra, format: stereo)
+        }
+        e.connect(extra ?? dyn, to: level, format: stereo)
+        e.connect(level, to: e.mainMixerNode, format: stereo)
         let levels = MeterValues()
         inputMixer.installTap(onBus: 0, bufferSize: 512, format: stereo) { buffer, _ in levels.record(buffer, offset: 0) }
         e.mainMixerNode.installTap(onBus: 0, bufferSize: 512, format: nil) { buffer, _ in levels.record(buffer, offset: 4) }
-        self.engine = e; self.dynamics = dyn.auAudioUnit as? VocalDynamicsAudioUnit; self.extra = extra; self.meterValues = levels; apply()
+        self.engine = e; self.dynamics = dyn.auAudioUnit as? VocalDynamicsAudioUnit; self.leveler = leveler; self.extra = extra; self.meterValues = levels; apply()
         do {
             try e.start(); running = true
             let timer = Timer(timeInterval: 1.0 / 25.0, repeats: true) { [weak self, levels] _ in
@@ -339,13 +358,22 @@ final class Model: ObservableObject {
             RunLoop.main.add(timer, forMode: .common)
             meterTimer = timer
             func frames(_ id: AudioDeviceID) -> String {
-                var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSize, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-                var value: UInt32 = 0; var size = UInt32(MemoryLayout<UInt32>.size)
-                return AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value) == noErr ? String(value) : "?"
+                deviceProperty(id, kAudioDevicePropertyBufferFrameSize).map(String.init) ?? "?"
             }
             status = "\(Int(sinkRate)) Hz · Buffer: \(frames(aggregateID)) aggregate / \(frames(sink.id)) virtual frames · Input: 1 of \(micInputs) · Output: \(sinkOutputs) ch"
         } catch { stop(); status = "Could not start. Check whether the Audio Unit supports stereo. \(error.localizedDescription)" }
 
+    }
+
+    private func preferLowLatencyBuffer(on device: AudioDeviceID) {
+        var frames: UInt32 = 128
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSizeRange, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var range = AudioValueRange()
+        var size = UInt32(MemoryLayout<AudioValueRange>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &range) == noErr,
+              range.mMinimum <= Double(frames), range.mMaximum >= Double(frames) else { return }
+        address.mSelector = kAudioDevicePropertyBufferFrameSize
+        _ = AudioObjectSetPropertyData(device, &address, 0, nil, UInt32(MemoryLayout<UInt32>.size), &frames)
     }
 }
 
@@ -575,9 +603,15 @@ struct ContentView: View {
                         ))
                         StereoMeter(model: model.meters, output: true).padding(.top, 33)
                     }
-                    ConsoleButton(title: "Mute", icon: "speaker.slash", active: model.muted) {
-                        model.muted.toggle()
-                        model.apply()
+                    HStack(spacing: 5) {
+                        ConsoleButton(title: "Auto Level", icon: "waveform", active: model.autoLevel, action: model.toggleAutoLevel)
+                            .accessibilityAddTraits(model.autoLevel ? .isSelected : [])
+                            .help("Boost quiet speech toward −20 dBFS")
+                        ConsoleButton(title: "Mute", icon: "speaker.slash", active: model.muted) {
+                            model.muted.toggle()
+                            model.apply()
+                        }
+                        .frame(width: 60)
                     }
                 }
             }

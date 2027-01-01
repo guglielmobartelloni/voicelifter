@@ -28,4 +28,43 @@ static void check(double rate) {
     memset(l,0,N*sizeof(float)); memset(r,0,N*sizeof(float)); run(s,l,r,a,b,N); assert(isfinite(a[N-1]) && fabsf(a[N-1])<1e-10f);
     vd_destroy(s); free(l);free(r);free(a);free(b);
 }
-int main(void) { check(44100);check(48000); puts("vocal dynamics tests passed"); }
+
+static void check_auto_level(double rate) {
+    enum { block = 512 };
+    ALState *state = al_create(rate, 2);
+    assert(state);
+    float left[block], right[block], outLeft[block], outRight[block];
+    const float *input[] = {left, right};
+    float *output[] = {outLeft, outRight};
+    for (int i = 0; i < block; i++) { left[i] = 0.01f; right[i] = -0.005f; }
+
+    al_process(state, input, output, block);
+    assert(!memcmp(left, outLeft, sizeof(left)) && !memcmp(right, outRight, sizeof(right)));
+    al_set_enabled(state, 1);
+    for (int i = 0; i < 250; i++) al_process(state, input, output, block);
+    assert(fabsf(outLeft[block - 1] - 0.1f) < 0.001f);
+    assert(fabsf(outLeft[block - 1] + 2 * outRight[block - 1]) < 0.00001f);
+
+    left[0] = 0.95f; right[0] = -0.475f;
+    al_process(state, input, output, block);
+    assert(outLeft[0] > 0.89f && outLeft[0] <= 0.89126f);
+    assert(fabsf(outLeft[0] + 2 * outRight[0]) < 0.00001f);
+
+    for (int i = 0; i < block; i++) { left[i] = 0.0005f; right[i] = 0; }
+    for (int i = 0; i < 180; i++) al_process(state, input, output, block);
+    assert(fabsf(outLeft[block - 1] - left[block - 1]) < 0.00001f);
+
+    left[0] = 1;
+    al_set_enabled(state, 0);
+    for (int i = 0; i < 120; i++) al_process(state, input, output, block);
+    assert(!memcmp(left, outLeft, sizeof(left)) && !memcmp(right, outRight, sizeof(right)));
+    al_destroy(state);
+}
+
+int main(void) {
+    check(44100);
+    check(48000);
+    check_auto_level(44100);
+    check_auto_level(48000);
+    puts("vocal dynamics and auto level tests passed");
+}

@@ -7,9 +7,11 @@ private final class DynamicsResources {
     let capacity: Int
     let samples: UnsafeMutablePointer<Float>
     let list: UnsafeMutableAudioBufferListPointer
-    init?(rate: Double, channels: Int, capacity: Int) {
-        guard let state = vd_create(rate, UInt32(channels)) else { return nil }
+    let isLeveler: Bool
+    init?(rate: Double, channels: Int, capacity: Int, isLeveler: Bool) {
+        guard let state = isLeveler ? al_create(rate, UInt32(channels)) : vd_create(rate, UInt32(channels)) else { return nil }
         self.state = state; self.channels = channels; self.capacity = capacity
+        self.isLeveler = isLeveler
         samples = .allocate(capacity: channels * capacity)
         samples.initialize(repeating: 0, count: channels * capacity)
         list = AudioBufferList.allocate(maximumBuffers: channels)
@@ -17,7 +19,12 @@ private final class DynamicsResources {
             list[c] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(capacity * 4), mData: samples.advanced(by: c * capacity))
         }
     }
-    deinit { vd_destroy(state); samples.deinitialize(count: channels * capacity); samples.deallocate(); free(list.unsafeMutablePointer) }
+    deinit {
+        if isLeveler { al_destroy(state) } else { vd_destroy(state) }
+        samples.deinitialize(count: channels * capacity)
+        samples.deallocate()
+        free(list.unsafeMutablePointer)
+    }
 }
 
 private final class RenderResources { var current: DynamicsResources? }
@@ -29,16 +36,21 @@ final class VocalDynamicsAudioUnit: AUAudioUnit {
     private var outputs: AUAudioUnitBusArray!
     private let renderResources = RenderResources()
     private let controlLock = NSLock()
+    private let isLeveler: Bool
     private var controls: (Float, Float, Float, Bool) = (-96, 0, 0, true)
+    private var autoLevel = false
     private static let component = AudioComponentDescription(componentType: kAudioUnitType_Effect, componentSubType: 0x7664796e, componentManufacturer: 0x706d6963, componentFlags: 0, componentFlagsMask: 0)
+    private static let levelComponent = AudioComponentDescription(componentType: kAudioUnitType_Effect, componentSubType: 0x61756c76, componentManufacturer: 0x706d6963, componentFlags: 0, componentFlagsMask: 0)
     private static let registration: Void = {
         AUAudioUnit.registerSubclass(VocalDynamicsAudioUnit.self, as: component, name: "VoiceLifter: Vocal Dynamics", version: UInt32.max)
+        AUAudioUnit.registerSubclass(VocalDynamicsAudioUnit.self, as: levelComponent, name: "VoiceLifter: Auto Level", version: UInt32.max)
     }()
-    static func instantiate(completion: @escaping (AVAudioUnit?, Error?) -> Void) {
+    static func instantiate(leveler: Bool = false, completion: @escaping (AVAudioUnit?, Error?) -> Void) {
         _ = registration
-        AVAudioUnit.instantiate(with: component, options: [], completionHandler: completion)
+        AVAudioUnit.instantiate(with: leveler ? levelComponent : component, options: [], completionHandler: completion)
     }
     override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
+        isLeveler = componentDescription.componentSubType == Self.levelComponent.componentSubType
         try super.init(componentDescription: componentDescription, options: options)
         let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
         inputBus = try AUAudioUnitBus(format: format); outputBus = try AUAudioUnitBus(format: format)
@@ -49,18 +61,19 @@ final class VocalDynamicsAudioUnit: AUAudioUnit {
     }
     override var inputBusses: AUAudioUnitBusArray { inputs }
     override var outputBusses: AUAudioUnitBusArray { outputs }
-    override var latency: TimeInterval { 64.0 / outputBus.format.sampleRate }
+    override var latency: TimeInterval { isLeveler ? 0 : 64.0 / outputBus.format.sampleRate }
     override func allocateRenderResources() throws {
         let inf = inputBus.format, outf = outputBus.format
         guard inf.commonFormat == .pcmFormatFloat32, outf.commonFormat == .pcmFormatFloat32,
               !inf.isInterleaved, !outf.isInterleaved, inf.channelCount == outf.channelCount,
               (1...2).contains(Int(inf.channelCount)), inf.sampleRate == outf.sampleRate,
-              let r = DynamicsResources(rate: inf.sampleRate, channels: Int(inf.channelCount), capacity: Int(maximumFramesToRender)) else {
+              let r = DynamicsResources(rate: inf.sampleRate, channels: Int(inf.channelCount), capacity: Int(maximumFramesToRender), isLeveler: isLeveler) else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(kAudioUnitErr_FormatNotSupported))
         }
         try super.allocateRenderResources()
         controlLock.lock(); renderResources.current = r
-        vd_set_controls(r.state, controls.0, controls.1, controls.2, controls.3 ? 1 : 0)
+        if isLeveler { al_set_enabled(r.state, autoLevel ? 1 : 0) }
+        else { vd_set_controls(r.state, controls.0, controls.1, controls.2, controls.3 ? 1 : 0) }
         controlLock.unlock()
     }
     override func deallocateRenderResources() {
@@ -68,11 +81,19 @@ final class VocalDynamicsAudioUnit: AUAudioUnit {
         controlLock.lock(); renderResources.current = nil; controlLock.unlock()
     }
     func setControls(gateDB: Float, compressionDB: Float, outputCeilingDB: Float, enabled: Bool) {
+        guard !isLeveler else { return }
         controlLock.lock(); defer { controlLock.unlock() }
         controls = (gateDB, compressionDB, outputCeilingDB, enabled)
         if let r = renderResources.current { vd_set_controls(r.state, gateDB, compressionDB, outputCeilingDB, enabled ? 1 : 0) }
     }
+    func setAutoLevel(_ enabled: Bool) {
+        guard isLeveler else { return }
+        controlLock.lock(); defer { controlLock.unlock() }
+        autoLevel = enabled
+        if let r = renderResources.current { al_set_enabled(r.state, enabled ? 1 : 0) }
+    }
     func takeGainReductionDB() -> Float {
+        guard !isLeveler else { return 0 }
         controlLock.lock(); defer { controlLock.unlock() }
         return renderResources.current.map { vd_take_gain_reduction($0.state) } ?? 0
     }
@@ -98,7 +119,10 @@ final class VocalDynamicsAudioUnit: AUAudioUnit {
             withUnsafePointer(to: &ins) { ip in
                 withUnsafePointer(to: &outs) { op in
                     ip.withMemoryRebound(to: Optional<UnsafePointer<Float>>.self, capacity: 2) { i in
-                        op.withMemoryRebound(to: Optional<UnsafeMutablePointer<Float>>.self, capacity: 2) { o in vd_process(r.state, i, o, count) }
+                        op.withMemoryRebound(to: Optional<UnsafeMutablePointer<Float>>.self, capacity: 2) { o in
+                            if r.isLeveler { al_process(r.state, i, o, count) }
+                            else { vd_process(r.state, i, o, count) }
+                        }
                     }
                 }
             }
@@ -106,5 +130,11 @@ final class VocalDynamicsAudioUnit: AUAudioUnit {
             return noErr
         }
     }
-    override func reset() { super.reset(); controlLock.lock(); if let r = renderResources.current { vd_reset(r.state) }; controlLock.unlock() }
+    override func reset() {
+        super.reset()
+        controlLock.lock(); defer { controlLock.unlock() }
+        if let r = renderResources.current {
+            if r.isLeveler { al_reset(r.state) } else { vd_reset(r.state) }
+        }
+    }
 }

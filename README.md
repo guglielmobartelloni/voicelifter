@@ -23,6 +23,7 @@ Click the microphone icon in the macOS menu bar to monitor levels, adjust dynami
 | **Gain** | Attenuates the dynamics output and lowers the peak ceiling. |
 | **Link Comp / Gain** | Adjusts Comp and Gain together within their ranges. |
 | **Audio Unit** | Loads one additional effect after the built-in dynamics. Select it before starting the route. |
+| **Auto Level** | Boosts quiet speech toward −20 dBFS RMS, with up to 24 dB of gain and a −1 dBFS sample peak ceiling. Toggle it in the mixer or menu bar. |
 | **Master / Mute** | Controls the level sent to the virtual microphone. |
 
 ## Build and install
@@ -56,12 +57,12 @@ sudo killall coreaudiod
 ## Audio path
 
 ```text
-Physical mic → Vocal dynamics → Optional Audio Unit → Master → VoiceLifter
-                                                                    ↓
-                                                           Meet / Slack / apps
+Physical mic → Vocal dynamics → Optional Audio Unit → Auto Level → Master → VoiceLifter
 ```
 
-The SwiftUI app runs an AVAudioEngine graph on a private Core Audio aggregate device. It aligns the virtual device to the physical microphone's sample rate when supported and requests drift compensation for the physical device. The native HAL plug-in exposes stereo Float32 input and output at 44.1 or 48 kHz. VoiceLifter leaves the system's default audio devices and the physical microphone's sample rate alone.
+The SwiftUI app runs an AVAudioEngine graph on a private Core Audio aggregate device. It aligns the virtual device to the physical microphone's sample rate when supported. With a USB interface, its hardware clock drives the aggregate and Core Audio compensates for drift on the virtual device. For other inputs, the virtual device supplies the clock. VoiceLifter requests a smaller buffer only when both devices are idle and the input isn't USB, preserving the buffer a DAW has already set.
+
+The native HAL plug-in exposes stereo Float32 input and output at 44.1 or 48 kHz. VoiceLifter leaves the system's default audio devices and the physical microphone's sample rate alone.
 
 The built-in dynamics use a stereo-linked detector, a soft knee, automatic makeup, and a lookahead limiter. The implementation was informed by the public [Waves Renaissance Vox guide](https://assets.wavescdn.com/pdf/plugins/renaissance-vox.pdf) and was developed independently.
 
